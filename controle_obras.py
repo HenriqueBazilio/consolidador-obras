@@ -2,7 +2,6 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import os
 import traceback
-from datetime import date, datetime
 
 try:
     from PIL import Image, ImageTk
@@ -13,7 +12,6 @@ except ImportError:
 import openpyxl
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
-from openpyxl.utils.datetime import from_excel
 import pandas as pd
 
 
@@ -183,62 +181,6 @@ def extrair_producao(planilha_origem, fator=1.0):
     return meses
 
 
-def extrair_valor_final_saldo(ws, fator=1.0):
-    """
-    Extrai o valor final informado na aba de saldo sem depender de texto 'Total'
-    ou posição fixa de linha.
-
-    Estratégia:
-      1) identificar a coluna do cabeçalho de saldo do contrato (PI+R);
-      2) ler o primeiro valor numérico abaixo desse cabeçalho.
-    """
-    def _normalizar(texto):
-        return "".join(str(texto).lower().split())
-
-    col_saldo_final = None
-    row_header = None
-
-    for row_idx in range(1, ws.max_row + 1):
-        for col_idx in range(1, ws.max_column + 1):
-            valor = ws.cell(row=row_idx, column=col_idx).value
-            if valor is None:
-                continue
-
-            txt = _normalizar(valor)
-            if "saldo" in txt and "contrato" in txt and ("pi+r" in txt or "pi+r" in txt.replace(" ", "")):
-                col_saldo_final = col_idx
-                row_header = row_idx
-                break
-
-        if col_saldo_final is not None:
-            break
-
-    # Fallback: usa qualquer coluna de saldo do contrato se PI+R não estiver explícito.
-    if col_saldo_final is None:
-        for row_idx in range(1, ws.max_row + 1):
-            for col_idx in range(1, ws.max_column + 1):
-                valor = ws.cell(row=row_idx, column=col_idx).value
-                if valor is None:
-                    continue
-                txt = _normalizar(valor)
-                if "saldo" in txt and "contrato" in txt:
-                    col_saldo_final = col_idx
-                    row_header = row_idx
-                    break
-            if col_saldo_final is not None:
-                break
-
-    if col_saldo_final is None:
-        raise ValueError(f"Coluna de saldo final não encontrada na aba {ws.title}.")
-
-    for row_idx in range((row_header or 1) + 1, ws.max_row + 1):
-        valor = ws.cell(row=row_idx, column=col_saldo_final).value
-        if isinstance(valor, (int, float)):
-            return float(valor) * fator
-
-    raise ValueError(f"Valor final não encontrado na coluna de saldo da aba {ws.title}.")
-
-
 def extrair_custo(ws_resultado, fator=1.0):
     """
     Lê aba 'Resultado Econômico' via openpyxl (já aberto com data_only=True).
@@ -342,216 +284,11 @@ def extrair_prateleira_estoque(ws_resultado, fator=1.0):
     )
 
 
-def extrair_saldos_por_mes(ws_saldo):
-    """
-    Extrai, da aba de saldo (Contrato/Empenho), os saldos por mês
-    usando posições fixas do layout:
-      - H: Mês da Medição
-      - N: Saldo do Contrato (PI)
-      - O: Saldo do Contrato (PI+R)
-      - P: Saldo do Empenho
-    A leitura começa na linha 17.
-    Retorna dict {"MM/AAAA": {"pi": valor, "pir": valor, "empenho": valor}}.
-    """
-    def _converter_data(valor):
-        if valor is None or valor == "":
-            return None
-
-        if isinstance(valor, datetime):
-            return valor
-        if isinstance(valor, date):
-            return datetime(valor.year, valor.month, valor.day)
-        if isinstance(valor, (int, float)):
-            try:
-                return from_excel(valor, ws_saldo.parent.epoch)
-            except Exception:
-                return None
-
-        texto = str(valor).strip()
-        if not texto:
-            return None
-
-        dt = pd.to_datetime(texto, dayfirst=True, errors="coerce")
-        if pd.notna(dt):
-            return dt.to_pydatetime()
-
-        return None
-
-    resultado = {}
-    ultima_data = None
-
-    for linha in range(17, ws_saldo.max_row + 1):
-        valor_h = ws_saldo.cell(row=linha, column=8).value
-        data_medicao = _converter_data(valor_h)
-        if data_medicao is not None:
-            ultima_data = data_medicao
-        elif ultima_data is not None:
-            data_medicao = ultima_data
-
-        if data_medicao is None:
-            continue
-
-        pi = ws_saldo.cell(row=linha, column=14).value
-        pir = ws_saldo.cell(row=linha, column=15).value
-        empenho = ws_saldo.cell(row=linha, column=16).value
-
-        if pi is None and pir is None and empenho is None:
-            continue
-
-        chave = data_medicao.strftime("%m/%Y")
-        dados_mes = resultado.setdefault(chave, {"pi": None, "pir": None, "empenho": None})
-
-        if pi is not None:
-            dados_mes["pi"] = float(pi) if isinstance(pi, (int, float)) else pi
-        if pir is not None:
-            dados_mes["pir"] = float(pir) if isinstance(pir, (int, float)) else pir
-        if empenho is not None:
-            dados_mes["empenho"] = float(empenho) if isinstance(empenho, (int, float)) else empenho
-
-    return resultado
 
 
 # ─────────────────────────────────────────────
 # CÁLCULOS
 # ─────────────────────────────────────────────
-
-def chave_ordenacao_mes(mes):
-    dt = pd.to_datetime(mes, format="%m/%Y", errors="coerce")
-    if pd.notna(dt):
-        return (0, dt.year, dt.month, mes)
-
-    dt = pd.to_datetime(f"01/{mes}", dayfirst=True, errors="coerce")
-    if pd.notna(dt):
-        return (0, dt.year, dt.month, mes)
-
-    return (1, 9999, 99, mes)
-
-
-def ordenar_meses(meses):
-    return sorted({m for m in meses if m}, key=chave_ordenacao_mes)
-
-
-def meses_do_cabecalho_saldo(ws):
-    meses = []
-    for col in range(2, ws.max_column + 1):
-        valor = ws.cell(row=1, column=col).value
-        if valor:
-            meses.append(str(valor).strip())
-    return meses
-
-
-def criar_cabecalho_saldo(ws, meses=None):
-    meses = ordenar_meses(meses or [])
-
-    if ws.max_row:
-        ws.delete_rows(1, ws.max_row)
-
-    linha1 = ["OBRAS"]
-    linha2 = ["CCL"]
-    for mes in meses:
-        linha1 += [mes, "", ""]
-        linha2 += ["Saldo PI", "Saldo PI+R", "Saldo Empenho"]
-
-    ws.append(linha1)
-    ws.append(linha2)
-
-    if meses:
-        col = 2
-        for mes in meses:
-            ws.merge_cells(start_row=1, start_column=col, end_row=1, end_column=col + 2)
-            ws.cell(row=1, column=col, value=mes)
-            col += 3
-
-    max_col = 1 + 3 * len(meses)
-    fill = PatternFill("solid", fgColor=COR_CABECALHO)
-    for row in range(1, 3):
-        for col in range(1, max_col + 1):
-            cell = ws.cell(row=row, column=col)
-            cell.font = FONTE_BRANCA
-            cell.fill = fill
-            cell.alignment = ALINHA_CENTRO
-            cell.border = BORDA_FINA
-
-    ws.column_dimensions["A"].width = 40
-    for col in range(2, max_col + 1):
-        ws.column_dimensions[get_column_letter(col)].width = 20
-
-    ws.row_dimensions[1].height = 24
-    ws.row_dimensions[2].height = 24
-    ws.freeze_panes = "A3"
-
-
-def garantir_cabecalho_saldo(ws, meses):
-    meses_novos = ordenar_meses(meses or [])
-    meses_existentes = meses_do_cabecalho_saldo(ws)
-
-    if ws.max_row <= 1 or not ws.cell(row=1, column=1).value:
-        criar_cabecalho_saldo(ws, meses_novos)
-        return meses_novos
-
-    todos_meses = meses_existentes[:]
-    for mes in meses_novos:
-        if mes not in todos_meses:
-            todos_meses.append(mes)
-
-    if len(todos_meses) == len(meses_existentes):
-        return todos_meses
-
-    col = 2 + 3 * len(meses_existentes)
-    fill = PatternFill("solid", fgColor=COR_CABECALHO)
-    for mes in todos_meses[len(meses_existentes):]:
-        ws.cell(row=1, column=col, value=mes)
-        ws.merge_cells(start_row=1, start_column=col, end_row=1, end_column=col + 2)
-        for offset, rotulo in enumerate(("Saldo PI", "Saldo PI+R", "Saldo Empenho")):
-            ws.cell(row=2, column=col + offset, value=rotulo)
-        for row in range(1, 3):
-            for c in range(col, col + 3):
-                cell = ws.cell(row=row, column=c)
-                cell.font = FONTE_BRANCA
-                cell.fill = fill
-                cell.alignment = ALINHA_CENTRO
-                cell.border = BORDA_FINA
-                ws.column_dimensions[get_column_letter(c)].width = 20
-        col += 3
-
-    return todos_meses
-
-
-def formatar_linha_saldo(ws, linha, qtd_meses):
-    max_col = 1 + 3 * qtd_meses
-    fill_zebra = PatternFill("solid", fgColor=COR_ZEBRA) if linha % 2 == 0 else None
-
-    for col in range(1, max_col + 1):
-        cell = ws.cell(row=linha, column=col)
-        cell.border = BORDA_FINA
-        if fill_zebra:
-            cell.fill = fill_zebra
-
-        if col == 1:
-            cell.font = FONTE_OBRA
-            cell.alignment = ALINHA_ESQUERDA
-        else:
-            cell.font = FONTE_DADOS
-            cell.alignment = ALINHA_DIREITA
-            if isinstance(cell.value, (int, float)):
-                cell.number_format = FORMATO_MOEDA
-
-    ws.row_dimensions[linha].height = 15
-
-
-def escrever_linha_saldo(ws, linha, nome_obra, saldos_por_mes, meses):
-    ws.cell(row=linha, column=1, value=nome_obra)
-
-    col = 2
-    for mes in meses:
-        dados_mes = saldos_por_mes.get(mes, {})
-        ws.cell(row=linha, column=col,     value=dados_mes.get("pi"))
-        ws.cell(row=linha, column=col + 1, value=dados_mes.get("pir"))
-        ws.cell(row=linha, column=col + 2, value=dados_mes.get("empenho"))
-        col += 3
-
-    formatar_linha_saldo(ws, linha, len(meses))
-
 
 def ultimo_mes_dict(meses_dict):
     """Retorna a chave do mês mais recente num dict {mes_str: valor}."""
@@ -603,90 +340,91 @@ def acumulado_custo_sem_ultimo(todos_valores, fator=1.0):
 # ─────────────────────────────────────────────
 
 def criar_cabecalho(ws, metade=False):
-    """Cria as duas linhas de cabeçalho com formatação completa.
+    """Cria o cabeçalho no mesmo layout da planilha modelo corrigida."""
+    # Evita que um cabeçalho antigo ou desalinhado permaneça ao recriar a aba.
+    if ws.max_row:
+        ws.delete_rows(1, ws.max_row)
+    for intervalo in list(ws.merged_cells.ranges):
+        ws.unmerge_cells(str(intervalo))
 
-    Monta os rótulos por ano dinamicamente a partir de ANOS, e calcula as
-    mesclagens de grupo (PRODUÇÃO, CUSTO, etc.) a partir do tamanho real
-    de cada bloco — assim, adicionar/remover anos em ANOS não desalinha
-    mais o cabeçalho.
-    """
+    # Layout padrão corrigido: A:X (24 colunas).
+    # No modo 50%, as duas colunas LCM ficam em Y:Z.
     anos_labels = [f"até {ANOS[0]}"] + [str(a) for a in ANOS[1:]]
-
-    # Linha 2 (sub-cabeçalhos) — construída primeiro para sabermos o total de colunas
-    l2 = ["CCL"]
-    l2 += ["MÊS", "ACUMULADO"] + anos_labels   # bloco Produção
-    l2 += ["MÊS", "ACUMULADO"] + anos_labels   # bloco Custo
-    l2 += ["RESULTADO MÊS", "", "RESULTADO ACUMULADO", ""]
-    l2 += ["PRATELEIRA", "ESTOQUE"]
-    l2 += ["MÊS", "2025", "TOTAL"]
+    l2 = (
+        ["CCL"]
+        + ["MÊS", "ACUMULADO"] + anos_labels
+        + ["MÊS", "ACUMULADO"] + anos_labels
+        + ["RESULTADO MÊS", "", "RESULTADO ACUMULADO", ""]
+        + ["PRATELEIRA", "ESTOQUE"]
+        + ["MÊS", "2025", "TOTAL"]
+    )
     if metade:
         l2 += ["MÊS", "TOTAL"]
 
     max_col = MAX_COL_METADE if metade else MAX_COL_PADRAO
-    assert len(l2) == max_col, (
-        f"Cabeçalho desalinhado: l2 tem {len(l2)} colunas, esperado {max_col}."
-    )
+    if len(l2) != max_col:
+        raise ValueError(
+            f"Cabeçalho desalinhado: {len(l2)} colunas geradas, esperado {max_col}."
+        )
 
-    # Linha 1 (título "OBRAS" + nomes dos grupos, preenchidos via merge abaixo)
-    l1 = ["OBRAS"] + [""] * (max_col - 1)
-
-    ws.append(l1)
+    ws.append(["OBRAS"] + [""] * (max_col - 1))
     ws.append(l2)
 
-    # Mesclar e nomear grupos na linha 1 — posições calculadas a partir do COL
+    # Mesclagens calculadas diretamente pelas posições reais das colunas.
     grupos = [
-        (COL["prod_mes"],  COL[f"prod_{ANOS[-1]}"],  "PRODUÇÃO"),
+        (COL["prod_mes"], COL[f"prod_{ANOS[-1]}"], "PRODUÇÃO"),
         (COL["custo_mes"], COL[f"custo_{ANOS[-1]}"], "CUSTO"),
-        (COL["res_mes"],   COL["res_acum_pct"],       "RESULTADO OBRA"),
-        (COL["prateleira"],COL["estoque"],            "INFORMAÇÕES COMPLEMENTARES"),
-        (COL["nd_mes"],    COL["nd_total"],           "NOTA DE DÉBITO"),
+        (COL["res_mes"], COL["res_acum_pct"], "RESULTADO OBRA"),
+        (COL["prateleira"], COL["estoque"], "INFORMAÇÕES COMPLEMENTARES"),
+        (COL["nd_mes"], COL["nd_total"], "NOTA DE DÉBITO"),
     ]
     if metade:
         grupos.append((COL["lcm_mes"], COL["lcm_total"], "LCM"))
 
     for col_ini, col_fim, titulo in grupos:
-        ini = f"{get_column_letter(col_ini)}1"
-        fim = f"{get_column_letter(col_fim)}1"
-        ws.merge_cells(f"{ini}:{fim}")
-        ws[ini].value = titulo
+        ws.merge_cells(
+            start_row=1, start_column=col_ini,
+            end_row=1, end_column=col_fim
+        )
+        ws.cell(row=1, column=col_ini, value=titulo)
 
-    # Mesclar os pares "RESULTADO MÊS"/"RESULTADO ACUMULADO" na linha 2
-    ws.merge_cells(start_row=2, start_column=COL["res_mes"],
-                   end_row=2,   end_column=COL["res_mes_pct"])
-    ws.merge_cells(start_row=2, start_column=COL["res_acum"],
-                   end_row=2,   end_column=COL["res_acum_pct"])
+    # A coluna OBRAS ocupa as duas linhas, evitando o espaço visual incorreto.
+    ws.merge_cells(start_row=1, start_column=COL["obra"], end_row=2, end_column=COL["obra"])
 
-    # Formatar linha 1
+    ws.merge_cells(
+        start_row=2, start_column=COL["res_mes"],
+        end_row=2, end_column=COL["res_mes_pct"]
+    )
+    ws.merge_cells(
+        start_row=2, start_column=COL["res_acum"],
+        end_row=2, end_column=COL["res_acum_pct"]
+    )
+
     fill1 = PatternFill("solid", fgColor=COR_CABECALHO)
-    for col in range(1, max_col + 1):
-        cell = ws.cell(row=1, column=col)
-        cell.font      = FONTE_BRANCA
-        cell.fill      = fill1
-        cell.alignment = ALINHA_CENTRO
-        cell.border    = BORDA_FINA
-
-    # Formatar linha 2
     fill2 = PatternFill("solid", fgColor=COR_SUBCABECALHO)
+
     for col in range(1, max_col + 1):
-        cell = ws.cell(row=2, column=col)
-        cell.font      = FONTE_CABECALHO2
-        cell.fill      = fill2
-        cell.alignment = ALINHA_CENTRO
-        cell.border    = BORDA_FINA
+        cell1 = ws.cell(row=1, column=col)
+        cell1.font = FONTE_BRANCA
+        cell1.fill = fill1
+        cell1.alignment = ALINHA_CENTRO
+        cell1.border = BORDA_FINA
 
-    # Largura da coluna A (nome da obra)
+        cell2 = ws.cell(row=2, column=col)
+        cell2.font = FONTE_CABECALHO2
+        cell2.fill = fill2
+        cell2.alignment = ALINHA_CENTRO
+        cell2.border = BORDA_FINA
+
+    # Mantém as mesmas proporções da planilha corrigida manualmente.
     ws.column_dimensions["A"].width = 40
-    # Largura padrão das demais
-    for col in range(2, max_col + 1):
-        ws.column_dimensions[get_column_letter(col)].width = 16
+    ws.column_dimensions["B"].width = 16
+    for col in range(3, max_col + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 13
 
-    # Altura das linhas de cabeçalho
     ws.row_dimensions[1].height = 22
     ws.row_dimensions[2].height = 30
-
-    # Congelar painel abaixo do cabeçalho
     ws.freeze_panes = "A3"
-
 
 def formatar_linha_dados(ws, linha, metade=False):
     """Aplica formatação zebra + bordas + moeda numa linha de dados."""
@@ -808,7 +546,6 @@ def processar_obra(planilha_origem, fator=1.0, log=None):
         "Dados da Obra",
         "Produção x Medição x Prateleira",
         "Resultado Econômico",
-        "Saldo Contrato | Saldo Empenho",
     ]
     for aba in abas_necessarias:
         if aba not in wb.sheetnames:
@@ -816,7 +553,6 @@ def processar_obra(planilha_origem, fator=1.0, log=None):
 
     ws_dados      = wb["Dados da Obra"]
     ws_resultado  = wb["Resultado Econômico"]
-    ws_saldo      = wb["Saldo Contrato | Saldo Empenho"]
 
     nome_obra = extrair_info_obra(ws_dados)
     _log(f"  Obra: {nome_obra}")
@@ -838,12 +574,11 @@ def processar_obra(planilha_origem, fator=1.0, log=None):
     _log(f"  Custo   mês: {val_custo_mes:,.2f}  |  Acumulado: {val_custo_acum:,.2f}")
 
     # --- Resultado ---
-    resultado_final = extrair_valor_final_saldo(ws_saldo, fator=fator)
     res_mes  = val_prod_mes - val_custo_mes
-    res_acum = resultado_final
+    res_acum = val_prod_acum - val_custo_acum
     res_mes_pct  = (res_mes  / val_custo_mes)  if val_custo_mes  != 0 else 0.0
     res_acum_pct = (res_acum / val_custo_acum) if val_custo_acum != 0 else 0.0
-    _log(f"  Resultado final: {res_acum:,.2f}")
+    _log(f"  Resultado acumulado: {res_acum:,.2f}")
 
     # --- Prateleira / Estoque ---
     prateleira, estoque = extrair_prateleira_estoque(ws_resultado, fator=fator)
@@ -853,9 +588,6 @@ def processar_obra(planilha_origem, fator=1.0, log=None):
 
     # --- LCM (só usado no modo 50%) ---
     lcm_mes, lcm_total = extrair_lcm(ws_resultado)
-
-    # --- Saldo Contrato (PI) / Saldo Contrato (PI+R) / Saldo Empenho ---
-    saldos_por_mes = extrair_saldos_por_mes(ws_saldo)
 
     return {
         "nome":         nome_obra,
@@ -876,7 +608,6 @@ def processar_obra(planilha_origem, fator=1.0, log=None):
         "nd_total":     nd_total,
         "lcm_mes":      lcm_mes,
         "lcm_total":    lcm_total,
-        "saldos_por_mes": saldos_por_mes,
     }
 
 
@@ -966,7 +697,6 @@ def importar(planilha_resumo, metade=False):
         criar_cabecalho_acumulado(ws_acumulado)
         proxima_linha_acumulado = 2
 
-        ws_saldo = wb_resumo.create_sheet("Saldo do Contrato x Saldo de Empenho")
     else:
         try:
             wb_resumo = openpyxl.load_workbook(planilha_resumo)
@@ -983,11 +713,6 @@ def importar(planilha_resumo, metade=False):
             ws_acumulado = wb_resumo.create_sheet("Acumulado")
             criar_cabecalho_acumulado(ws_acumulado)
             proxima_linha_acumulado = 2
-
-        if "Saldo do Contrato x Saldo de Empenho" in wb_resumo.sheetnames:
-            ws_saldo=wb_resumo["Saldo do Contrato x Saldo de Empenho"]
-        else:
-            ws_saldo=wb_resumo.create_sheet("Saldo do Contrato x Saldo de Empenho")
 
     total = len(planilhas_origem)
     progress["value"] = 0
@@ -1009,10 +734,6 @@ def importar(planilha_resumo, metade=False):
 
             escrever_linha_acumulado(ws_acumulado, proxima_linha_acumulado, dados)
             proxima_linha_acumulado += 1
-
-            meses_saldo = garantir_cabecalho_saldo(ws_saldo, dados["saldos_por_mes"].keys())
-            proxima_linha_saldo = ws_saldo.max_row + 1
-            escrever_linha_saldo(ws_saldo, proxima_linha_saldo, dados["nome"], dados["saldos_por_mes"], meses_saldo)
 
             processadas += 1
             log(f"✓  Concluído: {dados['nome']}\n")
